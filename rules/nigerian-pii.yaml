@@ -1,0 +1,100 @@
+version: "2026.12.1"
+name: "Nigerian PII"
+rules:
+  - id: NG-PII-BVN
+    title: "Possible BVN exposed"
+    category: "PII"
+    severity: "high"
+    confidence: "high"
+    description: "An 11-digit number appears next to a BVN keyword in the change. It may be a Bank Verification Number exposed in source code, logs or test data."
+    why_it_matters: "BVN data is highly sensitive financial identity data. Exposure can enable identity fraud and breaches NDPA security expectations."
+    remediation: "Remove the value from the file, review logs and access history, notify the data protection officer, and replace real values with synthetic test data."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "NDPA 2023, section 24"
+      - "NIBSS BVN operations framework"
+    tags: ["pii", "nigeria", "financial"]
+    detection:
+      type: "labeled_regex"
+      pattern: '\b[1-9][0-9]{10}\b'
+      keywords: ["bvn", "bank verification"]
+      require_keyword: true
+      ignore_placeholders: true
+  - id: NG-PII-NIN
+    title: "Possible NIN exposed"
+    category: "PII"
+    severity: "high"
+    confidence: "high"
+    description: "An 11-digit number appears next to a NIN keyword in the change. It may be a National Identification Number exposed in source code, logs or test data."
+    why_it_matters: "NIN data is sensitive identity data and can be used for impersonation."
+    remediation: "Remove the value, restrict access to the source, review audit logs and use synthetic test data."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "NIMC Act 2026"
+      - "NDPA 2023, section 24"
+    tags: ["pii", "nigeria", "identity"]
+    detection:
+      type: "labeled_regex"
+      pattern: '\b[1-9][0-9]{10}\b'
+      keywords: ["nin", "national identification"]
+      require_keyword: true
+      ignore_placeholders: true
+  - id: NG-PII-TIN
+    title: "Possible TIN exposed"
+    category: "PII"
+    severity: "medium"
+    confidence: "medium"
+    description: "A tax identification number pattern appears next to a TIN keyword in the change."
+    why_it_matters: "Tax identifiers can be used for business identity fraud and should not sit in source code or public repositories."
+    remediation: "Remove the identifier, rotate any linked credentials and use fictitious identifiers in tests."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023"
+    tags: ["pii", "nigeria", "tax"]
+    detection:
+      type: "labeled_regex"
+      pattern: '\b[0-9]{8}-[0-9]{4}\b|\b[0-9]{10,12}\b'
+      keywords: ["tin", "tax identification", "tax id", "taxid"]
+      require_keyword: true
+      ignore_placeholders: true
+  - id: NG-PII-ACCOUNT
+    title: "Possible bank account number exposed"
+    category: "PII"
+    severity: "medium"
+    confidence: "medium"
+    description: "A 10-digit account-like number appears next to an account keyword in the change."
+    why_it_matters: "Customer account numbers combined with other data increase fraud risk."
+    remediation: "Remove customer account data from source files and logs; use masked or synthetic values."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023"
+    tags: ["pii", "nigeria", "financial"]
+    detection:
+      type: "labeled_regex"
+      pattern: '\b[0-9]{10}\b'
+      keywords: ["account number", "accountnumber", "account no", "accountno", "account_number", "account_no", "acct no", "acctno", "acct number", "acctnumber", "nuban"]
+      require_keyword: true
+      ignore_placeholders: true
+  - id: NG-PII-PHONE
+    title: "Possible Nigerian phone number exposed"
+    category: "PII"
+    severity: "low"
+    confidence: "low"
+    description: "A Nigerian mobile phone number pattern appears near a contact keyword in the change. It may be a business contact or personal data."
+    why_it_matters: "Personal phone numbers are personal data and can feed social engineering and SIM-swap attacks."
+    remediation: "Confirm whether the number is an approved business contact. Remove personal numbers from public repositories."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023"
+    tags: ["pii", "nigeria", "contact"]
+    detection:
+      type: "labeled_regex"
+      pattern: '(?:\+234|0)[789][01][0-9]{8}\b'
+      keywords: ["phone", "mobile", "whatsapp", "contact", "tel"]
+      require_keyword: true
+      ignore_placeholders: true

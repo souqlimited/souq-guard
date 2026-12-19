@@ -1,0 +1,122 @@
+version: "2026.12.1"
+name: "GitHub Actions workflows"
+rules:
+  - id: GH-WF-PULL-REQUEST-TARGET
+    title: "Workflow uses pull_request_target"
+    category: "Workflows"
+    severity: "high"
+    confidence: "high"
+    description: "A workflow is triggered by pull_request_target, which runs with a write token and access to secrets."
+    why_it_matters: "A compromised workflow bypasses every other control. pull_request_target is the most common route to repository takeover through a pull request."
+    remediation: "Use pull_request for untrusted code. If pull_request_target is required for labelling or comments, never check out or execute pull request code in the same workflow."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "GitHub Actions security hardening"
+    tags: ["workflow", "github-actions", "supply-chain"]
+    detection:
+      type: "regex"
+      pattern: '(?mi)^\s*pull_request_target\s*:'
+      paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+  - id: GH-WF-PR-TARGET-HEAD-CHECKOUT
+    title: "Pull request head referenced in workflow"
+    category: "Workflows"
+    severity: "critical"
+    confidence: "medium"
+    description: "A workflow references the pull request head SHA or branch. Combined with pull_request_target this executes untrusted code with elevated permissions."
+    why_it_matters: "Checking out attacker-controlled code in a privileged workflow gives write access to the repository and secrets."
+    remediation: "Remove the checkout of pull request head from privileged workflows and run untrusted code under pull_request with read-only permissions."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "GitHub Actions security hardening"
+    tags: ["workflow", "github-actions", "supply-chain"]
+    detection:
+      type: "regex"
+      pattern: '(?i)github\.event\.pull_request\.head\.(?:sha|ref)'
+      paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+  - id: GH-WF-SCRIPT-INJECTION
+    title: "Untrusted input interpolated in workflow"
+    category: "Workflows"
+    severity: "high"
+    confidence: "medium"
+    description: "A workflow expression inserts pull request, issue or comment text directly into a script or command."
+    why_it_matters: "Untrusted titles, bodies and branch names can break out of shell quoting and run commands inside the runner."
+    remediation: "Pass untrusted values through an environment variable and quote it in the shell, for example env: TITLE: ${{ github.event.pull_request.title }} then \"$TITLE\"."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "GitHub Actions security hardening"
+    tags: ["workflow", "github-actions", "injection"]
+    detection:
+      type: "regex"
+      pattern: '\$\{\{[^}]*github\.event\.(?:pull_request\.(?:title|body|head\.(?:ref|label|repo\.full_name))|issue\.(?:title|body)|comment\.body|review(?:_comment)?\.body|commits\[[^\]]*\]\.message|head_commit\.(?:message|author\.(?:name|email))|pages\[[^\]]*\]\.page_name|workflow_run\.(?:head_branch|head_commit\.message))[^}]*\}\}'
+      paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+  - id: GH-WF-UNPINNED-ACTION
+    title: "Third-party Action is not pinned to a commit SHA"
+    category: "Workflows"
+    severity: "medium"
+    confidence: "high"
+    description: "A workflow uses an Action by tag or branch instead of a full commit SHA."
+    why_it_matters: "A moved tag or compromised maintainer can change the code that runs in your pipeline without any change on your side."
+    remediation: "Pin third-party Actions to a full 40-character commit SHA and let Dependabot or Renovate raise updates."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "GitHub Actions security hardening"
+    tags: ["workflow", "github-actions", "supply-chain"]
+    detection:
+      type: "regex"
+      pattern: '(?i)^\s*(?:-\s*)?uses\s*:\s*["'']?[\w.\-]+/[\w.\-]+(?:/[\w.\-]+)*@(?:v?\d+(?:\.\d+)*|main|master|develop|dev|latest|head|stable|beta|release[\w.\-]*|trunk|next)["'']?\s*(?:#.*)?$'
+      paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+  - id: GH-WF-WRITE-ALL-PERMISSIONS
+    title: "Workflow grants write-all permissions"
+    category: "Workflows"
+    severity: "high"
+    confidence: "high"
+    description: "A workflow sets permissions to write-all."
+    why_it_matters: "An injected step or compromised Action can modify code, releases, packages and issues across the repository."
+    remediation: "Set permissions to read-all or an empty map at workflow level and grant the specific write scope only in the job that needs it."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "GitHub Actions security hardening"
+    tags: ["workflow", "github-actions", "permissions"]
+    detection:
+      type: "regex"
+      pattern: '(?mi)^\s*permissions\s*:\s*["'']?write-all["'']?\s*$'
+      paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+  - id: GH-WF-LONG-LIVED-CLOUD-KEY
+    title: "Long-lived cloud credential used in workflow"
+    category: "Workflows"
+    severity: "high"
+    confidence: "medium"
+    description: "A workflow references a static cloud access key or client secret."
+    why_it_matters: "Long-lived cloud keys can be exfiltrated from a compromised step and reused outside GitHub."
+    remediation: "Replace static keys with short-lived OpenID Connect federation to the cloud provider and scope the role to the repository and environment."
+    effort: "medium"
+    owner: "Security"
+    references:
+      - "GitHub Actions OIDC hardening"
+    tags: ["workflow", "github-actions", "cloud"]
+    detection:
+      type: "regex"
+      pattern: '(?i)\b(?:AWS_(?:ACCESS_KEY_ID|SECRET_ACCESS_KEY)|AZURE_CLIENT_SECRET)\b'
+      paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+  - id: GH-WF-SECRETS-INHERIT
+    title: "Reusable workflow receives all secrets"
+    category: "Workflows"
+    severity: "medium"
+    confidence: "medium"
+    description: "A workflow call uses secrets: inherit, passing every repository secret to the called workflow."
+    why_it_matters: "The called workflow, and anything it runs, receives secrets it does not need."
+    remediation: "Pass only the secrets each reusable workflow needs with explicit names."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "GitHub Actions security hardening"
+    tags: ["workflow", "github-actions", "secrets"]
+    detection:
+      type: "regex"
+      pattern: '(?mi)^\s*secrets\s*:\s*["'']?inherit["'']?\s*$'
+      paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]

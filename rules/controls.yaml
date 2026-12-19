@@ -1,0 +1,57 @@
+version: "2026.12.1"
+name: "Control mappings"
+frameworks:
+  - name: "CBN CSF"
+    full_name: "CBN Risk-Based Cybersecurity Framework for DMBs and PSBs"
+    controls:
+      - id: "CBN-CSF-4.1"
+        title: "Cyber risk identification and vulnerability management"
+        categories: ["Secrets", "PII", "IaC", "Workflows"]
+      - id: "CBN-CSF-5.1"
+        title: "Data security, access control and configuration management"
+        categories: ["PII", "Secrets", "IaC", "Workflows"]
+  - name: "NDPA"
+    full_name: "Nigeria Data Protection Act 2023 and GAID 2025"
+    controls:
+      - id: "NDPA-s.24"
+        title: "Security of processing and data protection by design"
+        categories: ["PII", "Secrets"]
+      - id: "NDPA-s.40"
+        title: "Personal data breach notification readiness (72 hours)"
+        categories: ["PII"]
+  - name: "NIST CSF 2.0"
+    full_name: "NIST Cybersecurity Framework 2.0"
+    controls:
+      - id: "NIST-GV.RR"
+        title: "Governance: risk response and continuous improvement"
+        categories: ["Secrets", "PII", "IaC", "Workflows"]
+      - id: "NIST-PR.PS"
+        title: "Protect: platform security and configuration"
+        categories: ["Secrets", "IaC", "Workflows"]
+      - id: "NIST-DE.CM"
+        title: "Detect: continuous monitoring"
+        categories: ["Secrets", "PII", "IaC", "Workflows"]
+  - name: "ISO 27001:2022"
+    full_name: "ISO/IEC 27001:2022 Annex A"
+    controls:
+      - id: "ISO-A.8.12"
+        title: "Data leakage prevention"
+        categories: ["PII", "Secrets"]
+      - id: "ISO-A.8.25"
+        title: "Secure development life cycle"
+        categories: ["Secrets", "PII", "IaC", "Workflows"]
+      - id: "ISO-A.8.9"
+        title: "Configuration management"
+        categories: ["IaC", "Workflows"]
+      - id: "ISO-A.8.24"
+        title: "Use of cryptography"
+        categories: ["Secrets"]
+  - name: "PCI DSS 4.0"
+    full_name: "PCI DSS 4.0 where payment card data is in scope"
+    controls:
+      - id: "PCI-Req-6"
+        title: "Develop and maintain secure systems and software"
+        categories: ["Secrets", "PII", "IaC", "Workflows"]
+      - id: "PCI-Req-3"
+        title: "Protect stored account data"
+        categories: ["PII", "Secrets"]

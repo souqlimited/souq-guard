@@ -1,0 +1,222 @@
+version: "2026.12.1"
+name: "Infrastructure as code"
+rules:
+  - id: IAC-TF-PUBLIC-STORAGE
+    title: "Public storage ACL in Terraform"
+    category: "IaC"
+    severity: "high"
+    confidence: "high"
+    description: "A Terraform resource sets a public storage ACL."
+    why_it_matters: "Public storage buckets have been behind several customer data leaks."
+    remediation: "Use private ACLs and bucket policies, enable public access block and review existing objects."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Cloud Controls"
+    tags: ["iac", "terraform", "storage"]
+    fix:
+      pattern: '(?i)\b(acl\s*=\s*")public-read(?:-write)?(")'
+      replacement: '${1}private${2}'
+    detection:
+      type: "regex"
+      pattern: '(?i)\bacl\s*=\s*"public-read(?:-write)?"'
+      paths: ["*.tf"]
+  - id: IAC-TF-PUBLIC-DB
+    title: "Publicly accessible database in Terraform"
+    category: "IaC"
+    severity: "high"
+    confidence: "high"
+    description: "A Terraform database resource sets publicly_accessible to true."
+    why_it_matters: "Databases reachable from the internet are scanned and attacked continuously."
+    remediation: "Set publicly_accessible to false, place the database in a private subnet and restrict security groups."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Cloud Controls"
+    tags: ["iac", "terraform", "database"]
+    fix:
+      pattern: '(?i)\b(publicly_accessible\s*=\s*)true'
+      replacement: '${1}false'
+    detection:
+      type: "regex"
+      pattern: '(?i)\bpublicly_accessible\s*=\s*true'
+      paths: ["*.tf"]
+  - id: IAC-TF-ENCRYPTION-OFF
+    title: "Encryption disabled in Terraform"
+    category: "IaC"
+    severity: "medium"
+    confidence: "high"
+    description: "A Terraform resource explicitly disables encryption at rest."
+    why_it_matters: "Unencrypted storage exposes data if disks, snapshots or buckets are accessed or leaked."
+    remediation: "Enable encryption at rest with the appropriate key management service."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Cloud Controls"
+    tags: ["iac", "terraform", "encryption"]
+    fix:
+      pattern: '(?i)\b((?:storage_)?encrypted\s*=\s*)false'
+      replacement: '${1}true'
+    detection:
+      type: "regex"
+      pattern: '(?i)\b(?:storage_)?encrypted\s*=\s*false'
+      paths: ["*.tf"]
+  - id: IAC-OPEN-INGRESS
+    title: "Open ingress rule in infrastructure code"
+    category: "IaC"
+    severity: "high"
+    confidence: "medium"
+    description: "Terraform code allows ingress from 0.0.0.0/0 or ::/0."
+    why_it_matters: "Open ingress exposes services to the whole internet and is often exploited."
+    remediation: "Restrict the CIDR to known networks, use a VPN or bastion, and limit ports."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Cloud Controls"
+    tags: ["iac", "terraform", "network"]
+    detection:
+      type: "regex"
+      pattern: '(?i)(?:\b0\.0\.0\.0/0\b|\b::/0\b)'
+      paths: ["*.tf"]
+  - id: IAC-K8S-PRIVILEGED
+    title: "Privileged container in Kubernetes manifest"
+    category: "IaC"
+    severity: "high"
+    confidence: "high"
+    description: "A Kubernetes workload sets privileged: true."
+    why_it_matters: "A privileged container can escape to the node and compromise other workloads."
+    remediation: "Remove privileged mode, set allowPrivilegeEscalation false, drop capabilities and run as non-root."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "Kubernetes Pod Security Standards"
+    tags: ["iac", "kubernetes", "container"]
+    fix:
+      pattern: '(?i)\b(privileged\s*:\s*)true'
+      replacement: '${1}false'
+    detection:
+      type: "regex"
+      pattern: '(?i)\bprivileged\s*:\s*true'
+      file_kind: "kubernetes"
+  - id: IAC-K8S-HOST-NAMESPACE
+    title: "Host namespace enabled in Kubernetes"
+    category: "IaC"
+    severity: "high"
+    confidence: "high"
+    description: "A Kubernetes workload uses hostNetwork, hostPID or hostIPC."
+    why_it_matters: "Host namespaces expose node processes and traffic to the container."
+    remediation: "Remove host namespace settings unless strictly required and document any exception."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "Kubernetes Pod Security Standards"
+    tags: ["iac", "kubernetes", "container"]
+    detection:
+      type: "regex"
+      pattern: '(?i)\bhost(?:Network|PID|IPC)\s*:\s*true'
+      file_kind: "kubernetes"
+  - id: IAC-K8S-LATEST-TAG
+    title: "Container image uses latest tag"
+    category: "IaC"
+    severity: "low"
+    confidence: "medium"
+    description: "A Kubernetes workload references an image with the :latest tag or no tag."
+    why_it_matters: "Unpinned images make deployments unpredictable and weaken supply-chain control."
+    remediation: "Pin images to an immutable version or digest."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "Kubernetes Pod Security Standards"
+    tags: ["iac", "kubernetes", "supply-chain"]
+    detection:
+      type: "regex"
+      pattern: '(?i)^\s*image\s*:\s*["'']?[^\s:"'']+:latest["'']?\s*$'
+      file_kind: "kubernetes"
+  - id: IAC-COMPOSE-PRIVILEGED
+    title: "Privileged container in Docker Compose"
+    category: "IaC"
+    severity: "high"
+    confidence: "high"
+    description: "A Compose service sets privileged: true."
+    why_it_matters: "A privileged container has broad access to the host and weakens isolation."
+    remediation: "Remove privileged mode and grant only the specific capabilities or devices the service needs."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Docker Benchmark"
+    tags: ["iac", "docker", "container"]
+    fix:
+      pattern: '(?i)\b(privileged\s*:\s*)true'
+      replacement: '${1}false'
+    detection:
+      type: "regex"
+      pattern: '(?i)\bprivileged\s*:\s*true'
+      file_kind: "compose"
+  - id: IAC-COMPOSE-HOST-NETWORK
+    title: "Host network mode in Docker Compose"
+    category: "IaC"
+    severity: "high"
+    confidence: "high"
+    description: "A Compose service sets network_mode: host."
+    why_it_matters: "Host networking removes isolation and can expose host services."
+    remediation: "Remove host network mode and publish only required ports bound to specific interfaces."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Docker Benchmark"
+    tags: ["iac", "docker", "network"]
+    detection:
+      type: "regex"
+      pattern: '(?i)\bnetwork_mode\s*:\s*["'']?host["'']?'
+      file_kind: "compose"
+  - id: IAC-COMPOSE-DOCKER-SOCKET
+    title: "Docker socket mounted in a container"
+    category: "IaC"
+    severity: "high"
+    confidence: "high"
+    description: "A container mounts /var/run/docker.sock."
+    why_it_matters: "Access to the Docker socket allows control of the host and other containers."
+    remediation: "Remove the socket mount or use a restricted proxy with limited API access."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Docker Benchmark"
+    tags: ["iac", "docker", "container"]
+    detection:
+      type: "regex"
+      pattern: '(?i)/var/run/docker\.sock'
+      file_kind: "compose"
+  - id: IAC-COMPOSE-CAP-SYS-ADMIN
+    title: "SYS_ADMIN capability granted to a container"
+    category: "IaC"
+    severity: "high"
+    confidence: "high"
+    description: "A container is granted the SYS_ADMIN capability."
+    why_it_matters: "SYS_ADMIN is close to root on the host and breaks container isolation."
+    remediation: "Drop all capabilities and add only the specific capability required."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Docker Benchmark"
+    tags: ["iac", "docker", "container"]
+    detection:
+      type: "regex"
+      pattern: '(?i)\bSYS_ADMIN\b'
+      file_kind: "compose"
+  - id: IAC-CFN-PUBLIC
+    title: "Public access setting in CloudFormation"
+    category: "IaC"
+    severity: "high"
+    confidence: "medium"
+    description: "A CloudFormation template sets a resource to public access or public read."
+    why_it_matters: "Public cloud resources can expose data and services to the internet."
+    remediation: "Set public access to false or remove public ACLs and use least privilege policies."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "CIS Cloud Controls"
+    tags: ["iac", "cloudformation", "cloud"]
+    detection:
+      type: "regex"
+      pattern: '(?i)(?:"?PubliclyAccessible"?\s*[:=]\s*true|"?AccessControl"?\s*[:=]\s*"?PublicRead|"PublicAccessBlockConfiguration"\s*:\s*false)'
+      file_kind: "cloudformation"

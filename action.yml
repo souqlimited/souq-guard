@@ -1,0 +1,120 @@
+name: Souq Guard
+description: Deterministic PR security gate for secrets, Nigerian PII, infrastructure as code and GitHub workflows
+inputs:
+  mode:
+    description: Gate mode (warn, block or fix). Defaults to .souqguard.yaml, then warn
+    required: false
+    default: ""
+  block-on:
+    description: Minimum severity that can block (critical, high, medium or low)
+    required: false
+    default: ""
+  min-confidence:
+    description: Minimum confidence that can block (high, medium or low)
+    required: false
+    default: ""
+  base:
+    description: Base git ref. Defaults to the pull request base commit
+    required: false
+    default: ""
+  head:
+    description: Head git ref. Defaults to HEAD
+    required: false
+    default: ""
+  config:
+    description: Path to the Souq Guard config file
+    required: false
+    default: ".souqguard.yaml"
+  output:
+    description: Output directory for reports and the audit log
+    required: false
+    default: ""
+  formats:
+    description: Comma-separated report formats (json, md, sarif)
+    required: false
+    default: ""
+  exclude:
+    description: Extra comma-separated path globs to exclude
+    required: false
+    default: ""
+  comment:
+    description: Post inline pull request review comments
+    required: false
+    default: "true"
+  annotations:
+    description: Emit GitHub Actions check annotations
+    required: false
+    default: "true"
+  upload-sarif:
+    description: Upload SARIF to GitHub code scanning
+    required: false
+    default: "true"
+  create-issues:
+    description: Open an issue when an exposed secret needs rotation
+    required: false
+    default: "false"
+  summary:
+    description: Append the Markdown summary to the GitHub step summary
+    required: false
+    default: "true"
+  dry-run:
+    description: Print planned actions without calling the GitHub API
+    required: false
+    default: "false"
+  token:
+    description: GitHub token with pull-requests write and security-events write
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version: "1.26.x"
+        cache: false
+    - name: Run Souq Guard
+      shell: bash
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_BLOCK_ON: ${{ inputs.block-on }}
+        INPUT_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_HEAD: ${{ inputs.head }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_FORMATS: ${{ inputs.formats }}
+        INPUT_EXCLUDE: ${{ inputs.exclude }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_ANNOTATIONS: ${{ inputs.annotations }}
+        INPUT_UPLOAD_SARIF: ${{ inputs.upload-sarif }}
+        INPUT_CREATE_ISSUES: ${{ inputs.create-issues }}
+        INPUT_SUMMARY: ${{ inputs.summary }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_TOKEN: ${{ inputs.token }}
+        INPUT_API_URL: ${{ github.api_url }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        cd "$ACTION_PATH"
+        go build -trimpath -o "$RUNNER_TEMP/souqguard" ./cmd/souqguard
+        cd "${GITHUB_WORKSPACE:-$PWD}"
+        args=(pr --repo "${GITHUB_WORKSPACE:-$PWD}" --config "$INPUT_CONFIG" --token "$INPUT_TOKEN" --api-url "$INPUT_API_URL")
+        [ -n "$INPUT_MODE" ] && args+=(--mode "$INPUT_MODE")
+        [ -n "$INPUT_BLOCK_ON" ] && args+=(--block-on "$INPUT_BLOCK_ON")
+        [ -n "$INPUT_MIN_CONFIDENCE" ] && args+=(--min-confidence "$INPUT_MIN_CONFIDENCE")
+        [ -n "$INPUT_BASE" ] && args+=(--base "$INPUT_BASE")
+        [ -n "$INPUT_HEAD" ] && args+=(--head "$INPUT_HEAD")
+        [ -n "$INPUT_OUTPUT" ] && args+=(--out "$INPUT_OUTPUT")
+        [ -n "$INPUT_FORMATS" ] && args+=(--format "$INPUT_FORMATS")
+        [ -n "$INPUT_EXCLUDE" ] && args+=(--exclude "$INPUT_EXCLUDE")
+        [ "$INPUT_COMMENT" = "false" ] && args+=(--no-comment)
+        [ "$INPUT_ANNOTATIONS" = "false" ] && args+=(--no-annotations)
+        [ "$INPUT_UPLOAD_SARIF" = "false" ] && args+=(--no-upload-sarif)
+        [ "$INPUT_CREATE_ISSUES" = "true" ] && args+=(--create-issues)
+        [ "$INPUT_SUMMARY" = "false" ] && args+=(--no-summary)
+        [ "$INPUT_DRY_RUN" = "true" ] && args+=(--dry-run)
+        "$RUNNER_TEMP/souqguard" "${args[@]}"
+branding:
+  icon: shield
+  color: purple

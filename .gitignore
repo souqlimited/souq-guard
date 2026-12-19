@@ -1,0 +1,9 @@
+# Binaries and build output
+/souqguard
+/souqguard.exe
+/dist/
+/souqguard-report/
+*.test
+
+# Local tooling
+.DS_Store
