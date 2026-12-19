@@ -11,5 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/demo-deploy
       - uses: some-org/deploy-action@main
       - run: echo "Deploying ${{ github.event.pull_request.title }}"

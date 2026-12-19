@@ -309,6 +309,216 @@ func TestInvalidOptions(t *testing.T) {
 	}
 }
 
+func newSimpleRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	git(t, dir, "init", "-b", "main")
+	git(t, dir, "config", "user.email", "dev@example.com")
+	git(t, dir, "config", "user.name", "Dev")
+	write(t, dir, "README.md", "# Demo\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", "base")
+	git(t, dir, "checkout", "-b", "feature")
+	return dir
+}
+
+func commitAll(t *testing.T, dir, msg string) {
+	t.Helper()
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-m", msg)
+}
+
+func TestWorkflowHardener(t *testing.T) {
+	dir := newSimpleRepo(t)
+	write(t, dir, ".github/workflows/deploy.yml", `name: Deploy
+on:
+  pull_request_target:
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::123456789012:role/deploy
+  release:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: azure/login@v2
+`)
+	commitAll(t, dir, "workflow")
+	rep := scanFixture(t, fixture{dir: dir}, nil)
+
+	oidc := byRule(rep.Findings, "GH-WF-OIDC-PR-TARGET")
+	if len(oidc) != 1 || oidc[0].Line != 6 || !oidc[0].Blocking {
+		t.Fatalf("expected blocking OIDC finding on line 6, got %+v", oidc)
+	}
+	if len(byRule(rep.Findings, "GH-WF-OIDC-WORKFLOW-SCOPE")) != 0 {
+		t.Error("pull_request_target finding should replace the workflow-scope finding")
+	}
+	env := byRule(rep.Findings, "GH-WF-MISSING-ENVIRONMENT")
+	if len(env) != 1 || env[0].Line != 12 || env[0].Blocking {
+		t.Fatalf("expected one missing-environment finding on line 12, got %+v", env)
+	}
+	if len(byRule(rep.Findings, "GH-WF-UNPINNED-ACTION")) != 3 {
+		t.Errorf("expected 3 unpinned action findings, got %d", len(byRule(rep.Findings, "GH-WF-UNPINNED-ACTION")))
+	}
+	if len(byRule(rep.Findings, "GH-WF-PULL-REQUEST-TARGET")) != 1 {
+		t.Error("expected pull_request_target finding")
+	}
+}
+
+func TestWorkflowScopeOIDC(t *testing.T) {
+	dir := newSimpleRepo(t)
+	write(t, dir, ".github/workflows/release.yml", `name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+`)
+	commitAll(t, dir, "workflow")
+	rep := scanFixture(t, fixture{dir: dir}, nil)
+	scope := byRule(rep.Findings, "GH-WF-OIDC-WORKFLOW-SCOPE")
+	if len(scope) != 1 || scope[0].Line != 6 || scope[0].Blocking {
+		t.Fatalf("expected workflow-scope OIDC finding on line 6, got %+v", scope)
+	}
+	if len(byRule(rep.Findings, "GH-WF-OIDC-PR-TARGET")) != 0 {
+		t.Error("did not expect a pull_request_target finding")
+	}
+
+	// The same id-token line is not reported when it is not part of the diff.
+	dir2 := t.TempDir()
+	git(t, dir2, "init", "-b", "main")
+	git(t, dir2, "config", "user.email", "dev@example.com")
+	git(t, dir2, "config", "user.name", "Dev")
+	write(t, dir2, ".github/workflows/release.yml", "name: Release\non: [push]\npermissions:\n  id-token: write\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n")
+	git(t, dir2, "add", ".")
+	git(t, dir2, "commit", "-m", "base workflow")
+	git(t, dir2, "checkout", "-b", "feature")
+	write(t, dir2, ".github/workflows/release.yml", "name: Release\non: [push]\npermissions:\n  id-token: write\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n      - run: echo second\n")
+	commitAll(t, dir2, "add step")
+	rep2 := scanFixture(t, fixture{dir: dir2}, nil)
+	if got := byRule(rep2.Findings, "GH-WF-OIDC-WORKFLOW-SCOPE"); len(got) != 0 {
+		t.Fatalf("unchanged id-token line should not be reported: %+v", got)
+	}
+}
+
+func TestDataGuard(t *testing.T) {
+	dir := newSimpleRepo(t)
+	write(t, dir, "src/collect-form.tsx", `export function Collect() {
+  return (
+    <form>
+      <input name="bvn" placeholder="Bank Verification Number" />
+      <button type="submit">Continue</button>
+    </form>
+  );
+}
+`)
+	write(t, dir, "src/collect-consented.tsx", `export function CollectConsented() {
+  return (
+    <form>
+      <input name="bvn" />
+      <label><input type="checkbox" name="consent" /> I consent under the NDPA</label>
+      <a href="/privacy-policy">Privacy notice</a>
+    </form>
+  );
+}
+`)
+	write(t, dir, "src/logger.ts", `export function logCustomer(customer: any) {
+  console.log("bvn", customer.bvn);
+  console.log("bvn", maskBvn(customer.bvn));
+}
+`)
+	write(t, dir, "src/errors.ts", `export function fail(customer: any) {
+  throw new Error("bad bvn for " + customer.bvn);
+}
+`)
+	write(t, dir, "src/response.ts", `export function handler(req: any, res: any, customer: any) {
+  res.json({ bvn: customer.bvn });
+  res.json({ bvn: maskBvn(customer.bvn) });
+}
+`)
+	write(t, dir, "src/model.ts", `export interface CustomerRecord {
+  id: string;
+  bvn: string;
+}
+`)
+	write(t, dir, "src/model-retained.ts", `export interface CustomerRecord {
+  id: string;
+  bvn: string;
+  deletedAt: Date;
+  retentionDays: number;
+}
+`)
+	write(t, dir, "migrations/001_customers.sql", `CREATE TABLE customers (
+  id uuid PRIMARY KEY,
+  bvn varchar(11) NOT NULL
+);
+`)
+	write(t, dir, "migrations/002_customers_retention.sql", `CREATE TABLE customers_archive (
+  id uuid PRIMARY KEY,
+  bvn varchar(11) NOT NULL,
+  retention_days integer NOT NULL
+);
+`)
+	commitAll(t, dir, "data guard cases")
+
+	rep := scanFixture(t, fixture{dir: dir}, nil)
+	expect := []struct {
+		rule string
+		file string
+		line int
+	}{
+		{"NG-PII-CONSENT-MISSING", "src/collect-form.tsx", 4},
+		{"NG-PRIVACY-NOTICE-MISSING", "src/collect-form.tsx", 4},
+		{"NG-PII-LOGGED", "src/logger.ts", 2},
+		{"NG-PII-ERROR-DETAIL", "src/errors.ts", 2},
+		{"NG-PII-UNMASKED-RESPONSE", "src/response.ts", 2},
+		{"NG-PII-RETENTION-MISSING", "src/model.ts", 3},
+		{"NG-PII-RETENTION-MISSING", "migrations/001_customers.sql", 3},
+	}
+	for _, want := range expect {
+		found := false
+		for _, f := range byRule(rep.Findings, want.rule) {
+			if f.File == want.file && f.Line == want.line {
+				found = true
+				if f.Blocking {
+					t.Errorf("%s at %s:%d should be advisory by default", want.rule, want.file, want.line)
+				}
+				if len(f.ControlMappings) == 0 {
+					t.Errorf("%s at %s:%d has no control mappings", want.rule, want.file, want.line)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("missing %s at %s:%d; got %v", want.rule, want.file, want.line, locations(byRule(rep.Findings, want.rule)))
+		}
+	}
+	if len(rep.Findings) != len(expect) {
+		t.Fatalf("expected %d findings, got %d: %v", len(expect), len(rep.Findings), locations(rep.Findings))
+	}
+	if len(byRule(rep.Findings, "NG-PII-CONSENT-MISSING")) != 1 {
+		t.Error("consented form should not be flagged")
+	}
+
+	// With a lower confidence threshold the logged PII finding blocks.
+	strict := scanFixture(t, fixture{dir: dir}, func(o *Options) { o.MinConfidence = model.ConfidenceMedium })
+	if got := byRule(strict.Findings, "NG-PII-LOGGED"); len(got) != 1 || !got[0].Blocking {
+		t.Errorf("logged PII should block when min confidence is medium: %+v", got)
+	}
+}
+
 func TestHelpers(t *testing.T) {
 	for _, v := range []string{"12345678901", "00000000000", "your_api_key_here", "AKIAIOSFODNN7EXAMPLE", "change_me_please"} {
 		if !isPlaceholder(v) {

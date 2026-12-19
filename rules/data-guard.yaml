@@ -1,0 +1,122 @@
+version: "2026.12.1"
+name: "Nigerian data guard"
+rules:
+  - id: NG-PII-LOGGED
+    title: "Personal data written to logs"
+    category: "PII"
+    severity: "high"
+    confidence: "medium"
+    description: "A log statement references a BVN, NIN, account number, phone number or another personal data field without a masking call."
+    why_it_matters: "Logs are copied to monitoring, support and backup systems with wider access than the database. A logged BVN or account number turns one PR into a customer data breach."
+    remediation: "Remove the field from the log or pass it through a masking helper that keeps only the last four characters. Never log raw BVN, NIN, account numbers or phone numbers."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023, section 24"
+      - "NDPC GAID 2025"
+    tags: ["pii", "nigeria", "logging"]
+    detection:
+      type: "regex"
+      pattern: '(?i)\b(?:console\.(?:log|info|warn|error|debug|trace)|(?:log|logger)\.(?:trace|debug|info|warn|error|fatal)|fmt\.Print\w*|println|print|puts|system\.out\.print\w*)\s*\([^)\n]*(?:\bbvn\b|\bnin\b|bank[_\s-]?verification|national[_\s-]?identification|account[_\s-]?(?:number|no)|acct[_\s-]?(?:number|no)|phone[_\s-]?number|mobile[_\s-]?number|\bphone\b|\bmobile\b)[^)\n]*\)'
+      unless_pattern: '(?i)(?:mask|redact|last[_\s-]?4|last[_\s-]?four|\*{3,}|•{3,}|anonymi[sz]|hash(?:ed)?|tokeni[sz]e|truncate|desensitiz|obfuscat)'
+  - id: NG-PII-ERROR-DETAIL
+    title: "Personal data in error message or exception"
+    category: "PII"
+    severity: "medium"
+    confidence: "medium"
+    description: "An error, exception or panic message includes a personal data field. Error messages are often shown to users and sent to crash reporting tools."
+    why_it_matters: "Exception trackers, API error responses and screenshots leak customer identifiers to staff, third parties and logs."
+    remediation: "Use a generic message with a correlation ID and keep the personal data out of the exception. Inspect the value through an authorised, audited lookup only."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023, section 24"
+    tags: ["pii", "nigeria", "errors"]
+    detection:
+      type: "regex"
+      pattern: '(?i)\b(?:throw\s+new\s+[\w.]*(?:error|exception)|new\s+[\w.]*(?:error|exception)|fmt\.errorf|errors\.new|panic|raise|error\s*\()\s*\(?[^\n]*(?:\bbvn\b|\bnin\b|bank[_\s-]?verification|national[_\s-]?identification|account[_\s-]?(?:number|no)|acct[_\s-]?(?:number|no)|phone[_\s-]?number|mobile[_\s-]?number|\bphone\b|\bmobile\b)[^\n]*'
+      unless_pattern: '(?i)(?:mask|redact|last[_\s-]?4|last[_\s-]?four|\*{3,}|•{3,}|anonymi[sz]|hash(?:ed)?|tokeni[sz]e|truncate|desensitiz|obfuscat)'
+  - id: NG-PII-UNMASKED-RESPONSE
+    title: "Unmasked personal data in API response"
+    category: "PII"
+    severity: "medium"
+    confidence: "medium"
+    description: "An API response sends a BVN, NIN, account number or phone number field without a masking call."
+    why_it_matters: "Full identifiers in API responses reach browser caches, analytics, screenshots and third-party scripts. NDPC expects data minimisation and masking."
+    remediation: "Return a masked value such as the last four digits, or return the full value only from an authorised, audited endpoint with a documented purpose."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023, section 24"
+    tags: ["pii", "nigeria", "api"]
+    detection:
+      type: "regex"
+      pattern: '(?i)\b(?:res|response|reply|ctx)\.(?:json|send|write|end|status\s*\([^)]*\)\s*\.\s*json)\s*\([^)\n]*(?:\bbvn\b|\bnin\b|bank[_\s-]?verification|national[_\s-]?identification|account[_\s-]?(?:number|no)|acct[_\s-]?(?:number|no)|phone[_\s-]?number|mobile[_\s-]?number|\bphone\b|\bmobile\b)[^)\n]*\)'
+      unless_pattern: '(?i)(?:mask|redact|last[_\s-]?4|last[_\s-]?four|\*{3,}|•{3,}|anonymi[sz]|hash(?:ed)?|tokeni[sz]e|truncate|desensitiz|obfuscat)'
+  - id: NG-PII-CONSENT-MISSING
+    title: "BVN or NIN collection point has no consent control"
+    category: "PII"
+    severity: "medium"
+    confidence: "medium"
+    description: "A form or input collects BVN or NIN, but the file contains no consent, opt-in or lawful basis marker."
+    why_it_matters: "NDPA requires a lawful basis and clear consent language when sensitive identifiers are collected. Hard-coded forms without consent are a common examination finding."
+    remediation: "Add an explicit consent checkbox or consent reference, record the lawful basis and version, and link it to the privacy notice before collecting the value."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023, sections 24 and 25"
+      - "NDPC GAID 2025"
+    tags: ["pii", "nigeria", "consent"]
+    detection:
+      type: "context_regex"
+      pattern: '(?i)(?:<(?:input|select|textarea)\b[^>]*\b(?:bvn|nin|bank[_\s-]?verification|national[_\s-]?identification|account[_\s-]?number)\b[^>]*>|\b(?:name|id|formcontrolname|v-model)\s*[:=]\s*["''][^"'']*(?:\bbvn\b|\bnin\b|bank[_\s-]?verification|national[_\s-]?identification|account[_\s-]?number)[^"'']*["'']|\b(?:label|placeholder)\s*[:=]\s*["''][^"'']*(?:\bbvn\b|\bnin\b|bank verification|national identification)[^"'']*["''])'
+      context_absent:
+        - '(?i)\bconsent\b'
+        - '(?i)opt[_\s-]?in\b'
+        - '(?i)lawful[_\s-]?basis\b'
+        - '(?i)\bndpa\b'
+        - '(?i)data[_\s-]?protection\b'
+  - id: NG-PRIVACY-NOTICE-MISSING
+    title: "BVN or NIN collection point has no privacy notice reference"
+    category: "PII"
+    severity: "low"
+    confidence: "low"
+    description: "A form or input collects BVN or NIN, but the file does not reference a privacy notice or privacy policy."
+    why_it_matters: "NDPA expects individuals to be told why their data is collected and who receives it. A form without a privacy notice link weakens consent."
+    remediation: "Add a link to the privacy notice next to the consent control, state the purpose and retention period, and name the data controller."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023, sections 24 and 25"
+    tags: ["pii", "nigeria", "privacy-notice"]
+    detection:
+      type: "context_regex"
+      pattern: '(?i)(?:<(?:input|select|textarea)\b[^>]*\b(?:bvn|nin|bank[_\s-]?verification|national[_\s-]?identification|account[_\s-]?number)\b[^>]*>|\b(?:name|id|formcontrolname|v-model)\s*[:=]\s*["''][^"'']*(?:\bbvn\b|\bnin\b|bank[_\s-]?verification|national[_\s-]?identification|account[_\s-]?number)[^"'']*["'']|\b(?:label|placeholder)\s*[:=]\s*["''][^"'']*(?:\bbvn\b|\bnin\b|bank verification|national identification)[^"'']*["''])'
+      context_absent:
+        - '(?i)privacy'
+  - id: NG-PII-RETENTION-MISSING
+    title: "Stored BVN or NIN field has no retention control"
+    category: "PII"
+    severity: "medium"
+    confidence: "medium"
+    description: "A schema, model or migration stores BVN or NIN, but the file defines no retention period, expiry, deletion flag or purge job."
+    why_it_matters: "Keeping identity data forever increases breach impact. NDPA expects personal data to be stored only as long as necessary and then deleted."
+    remediation: "Document the retention period and add a retention field, expiry, soft-delete marker or purge job alongside the identifier."
+    effort: "low"
+    owner: "Engineering"
+    references:
+      - "NDPA 2023, section 24"
+      - "NDPC GAID 2025"
+    tags: ["pii", "nigeria", "retention"]
+    detection:
+      type: "context_regex"
+      pattern: '(?i)(?:(?:^|[\s{,(])(?:bvn|nin)\s*[?:]?\s*(?:string|number|int|bigint|text|varchar|char|uuid|str|boolean|date)\b|\b(?:bvn|nin)\s+(?:varchar|char|text|bigint|numeric)\b|\b(?:create|alter)\s+table[^;]*\b(?:bvn|nin)\b)'
+      context_absent:
+        - '(?i)\bretention'
+        - '(?i)expires[_\s-]?at\b'
+        - '(?i)\bexpiry\b'
+        - '(?i)deleted[_\s-]?at\b'
+        - '(?i)\bttl\b'
+        - '(?i)\bpurge\b'
+        - '(?i)archive[_\s-]?after\b'
+        - '(?i)soft[_\s-]?delete\b'

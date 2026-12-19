@@ -19,6 +19,7 @@ import (
 	"github.com/souqlimited/souq-guard/internal/model"
 	"github.com/souqlimited/souq-guard/internal/redact"
 	"github.com/souqlimited/souq-guard/internal/rules"
+	"github.com/souqlimited/souq-guard/internal/workflow"
 )
 
 const (
@@ -162,6 +163,7 @@ func Run(opts Options) (*Result, error) {
 		content := readFileContent(opts, rel)
 		kinds := detectKinds(rel, content)
 		applicable := make([]activeRule, 0, len(active))
+		byID := map[string]activeRule{}
 		for _, ar := range active {
 			if !opts.Rules.PathAllowed(ar.rule.ID, rel) {
 				continue
@@ -170,15 +172,16 @@ func Run(opts Options) (*Result, error) {
 				continue
 			}
 			applicable = append(applicable, ar)
+			byID[ar.rule.ID] = ar
 		}
 		scannedFiles++
 		for _, h := range fd.Hunks {
 			for _, ln := range h.Added {
 				for _, ar := range applicable {
-					if ar.rule.Detection.Type == rules.TypeMultilineRegex {
+					if ar.rule.Detection.Type == rules.TypeMultilineRegex || ar.rule.Detection.Type == rules.TypeWorkflowAnalyzer {
 						continue
 					}
-					scanLine(&rep.Findings, seen, opts, ar, rel, ln)
+					scanLine(&rep.Findings, seen, opts, ar, rel, ln, content)
 				}
 			}
 			for _, ar := range applicable {
@@ -186,6 +189,29 @@ func Run(opts Options) (*Result, error) {
 					continue
 				}
 				scanMultiline(&rep.Findings, seen, opts, ar, rel, h)
+			}
+		}
+		if kinds["workflow"] && content != "" {
+			added := map[int]string{}
+			for _, h := range fd.Hunks {
+				for _, ln := range h.Added {
+					added[ln.Number] = ln.Text
+				}
+			}
+			for _, cand := range workflow.Analyze(content) {
+				ar, ok := byID[cand.RuleID]
+				if !ok {
+					continue
+				}
+				text, ok := added[cand.Line]
+				if !ok {
+					continue
+				}
+				endCol := cand.EndColumn
+				if endCol <= cand.Column {
+					endCol = cand.Column
+				}
+				addFinding(&rep.Findings, seen, opts, ar, rel, cand.Line, cand.Column, endCol, redact.Snippet(text), text)
 			}
 		}
 	}
@@ -246,10 +272,18 @@ func selectRules(opts Options) ([]activeRule, error) {
 	return out, nil
 }
 
-func scanLine(out *[]model.Finding, seen map[string]bool, opts Options, ar activeRule, rel string, ln diff.Line) {
+func scanLine(out *[]model.Finding, seen map[string]bool, opts Options, ar activeRule, rel string, ln diff.Line, content string) {
 	re := opts.Rules.Regex(ar.rule.ID)
 	if re == nil {
 		return
+	}
+	if opts.Rules.UnlessMatches(ar.rule.ID, ln.Text) {
+		return
+	}
+	if ar.rule.Detection.Type == rules.TypeContextRegex {
+		if content == "" || !opts.Rules.ContextAbsentHolds(ar.rule.ID, content) {
+			return
+		}
 	}
 	for _, m := range re.FindAllStringSubmatchIndex(ln.Text, 25) {
 		start, end := m[0], m[1]
@@ -350,6 +384,7 @@ func addFinding(out *[]model.Finding, seen map[string]bool, opts Options, ar act
 		Owner:        defaultString(r.Owner, "Engineering"),
 		References:   append([]string{}, r.References...),
 		Fingerprint:  redact.Hash(r.ID + "|" + rel + "|" + snippet),
+		RawLine:      fullLine,
 	}
 	f.ControlMappings = append(f.ControlMappings, mappings.RuleMappings(r.Mappings)...)
 	opts.Mapper.Apply(&f)

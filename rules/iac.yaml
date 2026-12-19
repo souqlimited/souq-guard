@@ -111,6 +111,9 @@ rules:
     references:
       - "Kubernetes Pod Security Standards"
     tags: ["iac", "kubernetes", "container"]
+    fix:
+      pattern: '(?i)\b(host(?:Network|PID|IPC)\s*:\s*)true'
+      replacement: '${1}false'
     detection:
       type: "regex"
       pattern: '(?i)\bhost(?:Network|PID|IPC)\s*:\s*true'

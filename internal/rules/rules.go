@@ -14,9 +14,11 @@ import (
 )
 
 const (
-	TypeRegex          = "regex"
-	TypeLabeledRegex   = "labeled_regex"
-	TypeMultilineRegex = "multiline_regex"
+	TypeRegex            = "regex"
+	TypeLabeledRegex     = "labeled_regex"
+	TypeMultilineRegex   = "multiline_regex"
+	TypeContextRegex     = "context_regex"
+	TypeWorkflowAnalyzer = "workflow_analyzer"
 )
 
 type Detection struct {
@@ -28,6 +30,8 @@ type Detection struct {
 	ExcludePaths       []string `yaml:"exclude_paths"`
 	FileKind           string   `yaml:"file_kind"`
 	IgnorePlaceholders bool     `yaml:"ignore_placeholders"`
+	UnlessPattern      string   `yaml:"unless_pattern"`
+	ContextAbsent      []string `yaml:"context_absent"`
 }
 
 type Fix struct {
@@ -60,24 +64,28 @@ type Pack struct {
 }
 
 type Catalog struct {
-	Rules     map[string]Rule
-	Order     []string
-	Version   string
-	regex     map[string]*regexp.Regexp
-	pathRe    map[string][]*regexp.Regexp
-	excludeRe map[string][]*regexp.Regexp
-	fixRe     map[string]*regexp.Regexp
+	Rules         map[string]Rule
+	Order         []string
+	Version       string
+	regex         map[string]*regexp.Regexp
+	pathRe        map[string][]*regexp.Regexp
+	excludeRe     map[string][]*regexp.Regexp
+	fixRe         map[string]*regexp.Regexp
+	unlessRe      map[string]*regexp.Regexp
+	contextAbsent map[string][]*regexp.Regexp
 }
 
-var packFiles = []string{"secrets.yaml", "nigerian-pii.yaml", "iac.yaml", "workflows.yaml"}
+var packFiles = []string{"secrets.yaml", "nigerian-pii.yaml", "iac.yaml", "workflows.yaml", "data-guard.yaml"}
 
 func Load() (*Catalog, error) {
 	c := &Catalog{
-		Rules:     map[string]Rule{},
-		regex:     map[string]*regexp.Regexp{},
-		pathRe:    map[string][]*regexp.Regexp{},
-		excludeRe: map[string][]*regexp.Regexp{},
-		fixRe:     map[string]*regexp.Regexp{},
+		Rules:         map[string]Rule{},
+		regex:         map[string]*regexp.Regexp{},
+		pathRe:        map[string][]*regexp.Regexp{},
+		excludeRe:     map[string][]*regexp.Regexp{},
+		fixRe:         map[string]*regexp.Regexp{},
+		unlessRe:      map[string]*regexp.Regexp{},
+		contextAbsent: map[string][]*regexp.Regexp{},
 	}
 	for _, name := range packFiles {
 		data, err := rulepacks.FS.ReadFile(name)
@@ -129,7 +137,7 @@ func (c *Catalog) register(r Rule) error {
 		return fmt.Errorf("missing remediation")
 	}
 	switch r.Detection.Type {
-	case TypeRegex, TypeLabeledRegex, TypeMultilineRegex:
+	case TypeRegex, TypeLabeledRegex, TypeMultilineRegex, TypeContextRegex:
 		if r.Detection.Pattern == "" {
 			return fmt.Errorf("regex rule missing pattern")
 		}
@@ -138,8 +146,24 @@ func (c *Catalog) register(r Rule) error {
 			return fmt.Errorf("compile pattern: %w", err)
 		}
 		c.regex[r.ID] = re
+	case TypeWorkflowAnalyzer:
+		// Findings come from the built-in workflow analyzer; no line pattern is needed.
 	default:
 		return fmt.Errorf("unsupported detection type %q", r.Detection.Type)
+	}
+	if r.Detection.UnlessPattern != "" {
+		re, err := regexp.Compile(r.Detection.UnlessPattern)
+		if err != nil {
+			return fmt.Errorf("compile unless_pattern: %w", err)
+		}
+		c.unlessRe[r.ID] = re
+	}
+	for _, p := range r.Detection.ContextAbsent {
+		re, err := regexp.Compile(p)
+		if err != nil {
+			return fmt.Errorf("compile context_absent pattern: %w", err)
+		}
+		c.contextAbsent[r.ID] = append(c.contextAbsent[r.ID], re)
 	}
 	for _, g := range r.Detection.Paths {
 		re, err := globToRegexp(g)
@@ -198,6 +222,25 @@ func (c *Catalog) PathAllowed(id, relPath string) bool {
 	}
 	for _, re := range c.excludeRe[id] {
 		if re.MatchString(relPath) || re.MatchString(base) {
+			return false
+		}
+	}
+	return true
+}
+
+// UnlessMatches reports whether a line contains a masking or exemption marker
+// that suppresses the rule.
+func (c *Catalog) UnlessMatches(id, line string) bool {
+	re := c.unlessRe[id]
+	return re != nil && re.MatchString(line)
+}
+
+// ContextAbsentHolds reports whether none of a context rule's required
+// markers appear in the file. A context rule fires only while its safeguard
+// is absent.
+func (c *Catalog) ContextAbsentHolds(id, content string) bool {
+	for _, re := range c.contextAbsent[id] {
+		if re.MatchString(content) {
 			return false
 		}
 	}

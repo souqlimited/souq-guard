@@ -174,6 +174,9 @@ type Finding struct {
 	Fingerprint     string     `json:"fingerprint"`
 	Blocking        bool       `json:"blocking"`
 	Suggestion      string     `json:"suggestion,omitempty"`
+	// RawLine is the original added line held in memory so fix mode can verify
+	// the line before applying a suggestion. It is never serialised.
+	RawLine string `json:"-"`
 }
 
 // IsBlocking reports whether a finding meets the configured severity and

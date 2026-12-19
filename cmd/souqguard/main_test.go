@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -109,6 +112,21 @@ func TestScanCommand(t *testing.T) {
 	}
 	if !foundSuggestion {
 		t.Error("terraform finding missing in fix mode")
+	}
+	patch, err := os.ReadFile(filepath.Join(outFix, "fixes.patch"))
+	if err != nil {
+		t.Fatalf("missing fixes.patch: %v", err)
+	}
+	for _, want := range []string{
+		"diff --git a/infra/main.tf b/infra/main.tf",
+		`-  acl = "public-read"`,
+		`+  acl = "private"`,
+		"-permissions: write-all",
+		"+permissions: read-all",
+	} {
+		if !strings.Contains(string(patch), want) {
+			t.Errorf("fixes.patch missing %q:\n%s", want, string(patch))
+		}
 	}
 
 	// Warn mode annotations are warnings, not errors.
@@ -227,6 +245,151 @@ func gitRun(t *testing.T, dir string, args ...string) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func gitOutput(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestApplyFixes(t *testing.T) {
+	dir := t.TempDir()
+	gitRun(t, dir, "init", "-b", "main")
+	gitRun(t, dir, "config", "user.email", "dev@example.com")
+	gitRun(t, dir, "config", "user.name", "Dev")
+	writeTestFile(t, dir, "README.md", "# Demo\n")
+	gitRun(t, dir, "add", ".")
+	gitRun(t, dir, "commit", "-m", "base")
+	writeTestFile(t, dir, "infra/main.tf", "resource \"aws_s3_bucket\" \"data\" {\n  acl = \"public-read\"\n}\n")
+
+	out := filepath.Join(t.TempDir(), "out")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"scan", "--repo", dir, "--mode", "fix", "--apply-fixes", "--out", out, "--quiet"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("apply-fixes exit = %d, stderr: %s", code, stderr.String())
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "infra/main.tf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `acl = "private"`) || strings.Contains(string(data), "public-read") {
+		t.Fatalf("file was not fixed:\n%s", string(data))
+	}
+	if _, err := os.Stat(filepath.Join(out, "fixes.patch")); err != nil {
+		t.Fatalf("missing fixes.patch: %v", err)
+	}
+
+	// A second scan sees the fixed file and passes.
+	stdout.Reset()
+	stderr.Reset()
+	code = run([]string{"scan", "--repo", dir, "--mode", "fix", "--out", filepath.Join(t.TempDir(), "out2"), "--quiet"}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("rescan exit = %d, stderr: %s", code, stderr.String())
+	}
+
+	// --apply-fixes is only valid with fix mode.
+	code = run([]string{"scan", "--repo", dir, "--mode", "warn", "--apply-fixes"}, &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("warn apply-fixes exit = %d, want 2", code)
+	}
+}
+
+func TestPRCommitFixes(t *testing.T) {
+	dir := t.TempDir()
+	gitRun(t, dir, "init", "-b", "main")
+	gitRun(t, dir, "config", "user.email", "dev@example.com")
+	gitRun(t, dir, "config", "user.name", "Dev")
+	writeTestFile(t, dir, "README.md", "# Demo\n")
+	gitRun(t, dir, "add", ".")
+	gitRun(t, dir, "commit", "-m", "base")
+	baseSHA := gitOutput(t, dir, "rev-parse", "main")
+	gitRun(t, dir, "checkout", "-b", "feature")
+	writeTestFile(t, dir, "infra/main.tf", "resource \"aws_s3_bucket\" \"data\" {\n  acl = \"public-read\"\n}\n")
+	gitRun(t, dir, "add", ".")
+	gitRun(t, dir, "commit", "-m", "feature")
+	headSHA := gitOutput(t, dir, "rev-parse", "HEAD")
+
+	event := fmt.Sprintf(`{"pull_request":{"number":7,"base":{"sha":%q},"head":{"sha":%q,"ref":"feature","repo":{"full_name":"acme/app"}}},"repository":{"full_name":"acme/app"}}`, baseSHA, headSHA)
+	eventPath := filepath.Join(t.TempDir(), "event.json")
+	if err := os.WriteFile(eventPath, []byte(event), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		blobContent   string
+		treePayload   map[string]any
+		commitPayload map[string]any
+		refPayload    map[string]any
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/app/git/commits/"+headSHA:
+			_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":{"sha":"basetree"}}`, headSHA)
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/git/blobs":
+			var payload map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&payload)
+			raw, _ := base64.StdEncoding.DecodeString(payload["content"])
+			blobContent = string(raw)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha":"blob1"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/git/trees":
+			_ = json.NewDecoder(r.Body).Decode(&treePayload)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha":"tree1"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/git/commits":
+			_ = json.NewDecoder(r.Body).Decode(&commitPayload)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha":"newcommit"}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/app/git/refs/heads/feature":
+			_ = json.NewDecoder(r.Body).Decode(&refPayload)
+			_, _ = w.Write([]byte(`{"ref":"refs/heads/feature"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	out := filepath.Join(t.TempDir(), "out")
+	var stdout, stderr bytes.Buffer
+	code := run([]string{
+		"pr", "--repo", dir, "--event", eventPath, "--pr", "7", "--repo-slug", "acme/app",
+		"--token", "test-token", "--api-url", server.URL, "--mode", "fix", "--commit-fixes",
+		"--no-comment", "--no-upload-sarif", "--no-summary", "--out", out, "--quiet",
+	}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("pr commit-fixes exit = %d, stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "pushed autofix commit newcommit to feature") {
+		t.Errorf("missing commit confirmation:\n%s", stdout.String())
+	}
+	if !strings.Contains(blobContent, `acl = "private"`) || strings.Contains(blobContent, "public-read") {
+		t.Errorf("unexpected blob content:\n%s", blobContent)
+	}
+	if treePayload["base_tree"] != "basetree" {
+		t.Errorf("unexpected tree payload: %+v", treePayload)
+	}
+	msg, _ := commitPayload["message"].(string)
+	if !strings.Contains(msg, "chore(security): apply Souq Guard safe fixes") || !strings.Contains(msg, "IAC-TF-PUBLIC-STORAGE") {
+		t.Errorf("unexpected commit message: %q", msg)
+	}
+	if refPayload["sha"] != "newcommit" || refPayload["force"] != false {
+		t.Errorf("unexpected ref payload: %+v", refPayload)
+	}
+	auditRaw, err := os.ReadFile(filepath.Join(out, "audit.jsonl"))
+	if err != nil {
+		t.Fatalf("missing audit log: %v", err)
+	}
+	for _, want := range []string{`"action":"patch"`, `"action":"fix_commit"`, `"action":"fix_batch"`} {
+		if !strings.Contains(string(auditRaw), want) {
+			t.Errorf("audit log missing %s:\n%s", want, string(auditRaw))
+		}
 	}
 }
 

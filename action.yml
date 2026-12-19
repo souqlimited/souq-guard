@@ -61,6 +61,10 @@ inputs:
     description: Print planned actions without calling the GitHub API
     required: false
     default: "false"
+  commit-fixes:
+    description: Commit safe fixes to the pull request branch (mode fix only; needs contents write)
+    required: false
+    default: "false"
   token:
     description: GitHub token with pull-requests write and security-events write
     required: false
@@ -91,6 +95,7 @@ runs:
         INPUT_CREATE_ISSUES: ${{ inputs.create-issues }}
         INPUT_SUMMARY: ${{ inputs.summary }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_COMMIT_FIXES: ${{ inputs.commit-fixes }}
         INPUT_TOKEN: ${{ inputs.token }}
         INPUT_API_URL: ${{ github.api_url }}
         ACTION_PATH: ${{ github.action_path }}
@@ -114,6 +119,7 @@ runs:
         [ "$INPUT_CREATE_ISSUES" = "true" ] && args+=(--create-issues)
         [ "$INPUT_SUMMARY" = "false" ] && args+=(--no-summary)
         [ "$INPUT_DRY_RUN" = "true" ] && args+=(--dry-run)
+        [ "$INPUT_COMMIT_FIXES" = "true" ] && args+=(--commit-fixes)
         "$RUNNER_TEMP/souqguard" "${args[@]}"
 branding:
   icon: shield

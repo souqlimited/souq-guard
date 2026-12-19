@@ -19,10 +19,18 @@ func TestLoadCatalog(t *testing.T) {
 		"SEC-AWS-ACCESS-KEY", "SEC-PRIVATE-KEY", "SEC-DB-URL", "SEC-GITHUB-TOKEN", "SEC-STRIPE-KEY",
 		"IAC-TF-PUBLIC-STORAGE", "IAC-K8S-PRIVILEGED", "IAC-COMPOSE-DOCKER-SOCKET",
 		"GH-WF-PULL-REQUEST-TARGET", "GH-WF-UNPINNED-ACTION", "GH-WF-WRITE-ALL-PERMISSIONS",
+		"GH-WF-OIDC-PR-TARGET", "GH-WF-OIDC-WORKFLOW-SCOPE", "GH-WF-MISSING-ENVIRONMENT",
+		"NG-PII-LOGGED", "NG-PII-ERROR-DETAIL", "NG-PII-UNMASKED-RESPONSE",
+		"NG-PII-CONSENT-MISSING", "NG-PRIVACY-NOTICE-MISSING", "NG-PII-RETENTION-MISSING",
 	}
 	for _, id := range want {
-		if _, ok := cat.Lookup(id); !ok {
+		r, ok := cat.Lookup(id)
+		if !ok {
 			t.Errorf("missing rule %s", id)
+			continue
+		}
+		if r.Detection.Type == rules.TypeWorkflowAnalyzer {
+			continue
 		}
 		if cat.Regex(id) == nil {
 			t.Errorf("rule %s has no compiled regex", id)
@@ -57,6 +65,31 @@ func TestPathFilters(t *testing.T) {
 	}
 }
 
+func TestUnlessAndContextHelpers(t *testing.T) {
+	cat, err := rules.Load()
+	if err != nil {
+		t.Fatalf("load catalog: %v", err)
+	}
+	if !cat.UnlessMatches("NG-PII-LOGGED", `console.log("bvn", maskBvn(customer.bvn));`) {
+		t.Error("masked log line should suppress the rule")
+	}
+	if cat.UnlessMatches("NG-PII-LOGGED", `console.log("bvn", customer.bvn);`) {
+		t.Error("unmasked log line must not be suppressed")
+	}
+	if !cat.ContextAbsentHolds("NG-PII-CONSENT-MISSING", `<input name="bvn" />`) {
+		t.Error("expected consent to be reported as missing")
+	}
+	if cat.ContextAbsentHolds("NG-PII-CONSENT-MISSING", `<input name="bvn" /><label>I consent</label>`) {
+		t.Error("expected a consent marker in the file to satisfy the context rule")
+	}
+	if !cat.ContextAbsentHolds("NG-PII-RETENTION-MISSING", "bvn: string;") {
+		t.Error("expected retention to be reported as missing")
+	}
+	if cat.ContextAbsentHolds("NG-PII-RETENTION-MISSING", "bvn: string;\nretentionDays: number;") {
+		t.Error("expected a retention marker in the file to satisfy the context rule")
+	}
+}
+
 func TestApplyFix(t *testing.T) {
 	cat, err := rules.Load()
 	if err != nil {
@@ -71,6 +104,8 @@ func TestApplyFix(t *testing.T) {
 		{"IAC-TF-PUBLIC-DB", `  publicly_accessible = true`, `  publicly_accessible = false`},
 		{"IAC-TF-ENCRYPTION-OFF", `  storage_encrypted = false`, `  storage_encrypted = true`},
 		{"IAC-K8S-PRIVILEGED", `        privileged: true`, `        privileged: false`},
+		{"IAC-K8S-HOST-NAMESPACE", `      hostNetwork: true`, `      hostNetwork: false`},
+		{"GH-WF-WRITE-ALL-PERMISSIONS", `permissions: write-all`, `permissions: read-all`},
 	}
 	for _, tc := range cases {
 		got, ok := cat.ApplyFix(tc.rule, tc.line)

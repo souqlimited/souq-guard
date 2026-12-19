@@ -120,6 +120,72 @@ func TestClientOperations(t *testing.T) {
 	}
 }
 
+func TestClientGitData(t *testing.T) {
+	var gotBlob map[string]string
+	var gotTree treeRequest
+	var gotCommit map[string]any
+	var gotRef refUpdate
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/app/git/commits/headsha":
+			_, _ = w.Write([]byte(`{"sha":"headsha","tree":{"sha":"basetree"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/git/blobs":
+			_ = json.NewDecoder(r.Body).Decode(&gotBlob)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha":"blob1"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/git/trees":
+			_ = json.NewDecoder(r.Body).Decode(&gotTree)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha":"tree1"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/acme/app/git/commits":
+			_ = json.NewDecoder(r.Body).Decode(&gotCommit)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"sha":"commit1"}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/acme/app/git/refs/heads/feature/fix":
+			_ = json.NewDecoder(r.Body).Decode(&gotRef)
+			_, _ = w.Write([]byte(`{"ref":"refs/heads/feature/fix"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	c := NewClient("token", server.URL)
+
+	commit, err := c.GetCommit(ctx, "acme", "app", "headsha")
+	if err != nil || commit.Tree.SHA != "basetree" {
+		t.Fatalf("GetCommit: %+v, %v", commit, err)
+	}
+	blob, err := c.CreateBlob(ctx, "acme", "app", []byte("hello"))
+	if err != nil || blob != "blob1" {
+		t.Fatalf("CreateBlob: %q, %v", blob, err)
+	}
+	if gotBlob["encoding"] != "base64" || gotBlob["content"] != base64.StdEncoding.EncodeToString([]byte("hello")) {
+		t.Fatalf("unexpected blob payload: %+v", gotBlob)
+	}
+	tree, err := c.CreateTree(ctx, "acme", "app", "basetree", []TreeEntry{{Path: "a.tf", Mode: "100644", Type: "blob", SHA: "blob1"}})
+	if err != nil || tree != "tree1" {
+		t.Fatalf("CreateTree: %q, %v", tree, err)
+	}
+	if gotTree.BaseTree != "basetree" || len(gotTree.Tree) != 1 || gotTree.Tree[0].Path != "a.tf" {
+		t.Fatalf("unexpected tree payload: %+v", gotTree)
+	}
+	newSHA, err := c.CreateCommit(ctx, "acme", "app", "msg", "tree1", []string{"headsha"})
+	if err != nil || newSHA != "commit1" {
+		t.Fatalf("CreateCommit: %q, %v", newSHA, err)
+	}
+	if gotCommit["message"] != "msg" || gotCommit["tree"] != "tree1" {
+		t.Fatalf("unexpected commit payload: %+v", gotCommit)
+	}
+	if err := c.UpdateRef(ctx, "acme", "app", "feature/fix", "commit1"); err != nil {
+		t.Fatalf("UpdateRef: %v", err)
+	}
+	if gotRef.SHA != "commit1" || gotRef.Force {
+		t.Fatalf("unexpected ref payload: %+v", gotRef)
+	}
+}
+
 func TestClientAPIError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnprocessableEntity)

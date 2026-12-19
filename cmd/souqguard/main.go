@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/souqlimited/souq-guard/internal/audit"
 	"github.com/souqlimited/souq-guard/internal/config"
 	"github.com/souqlimited/souq-guard/internal/diff"
+	"github.com/souqlimited/souq-guard/internal/fix"
 	"github.com/souqlimited/souq-guard/internal/github"
 	"github.com/souqlimited/souq-guard/internal/mappings"
 	"github.com/souqlimited/souq-guard/internal/model"
@@ -242,6 +244,7 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	bf := newBaseFlags("scan", stderr)
 	annotations := bf.fs.Bool("annotations", false, "emit GitHub Actions annotations to stdout")
 	summary := bf.fs.Bool("summary", false, "append the Markdown summary to GITHUB_STEP_SUMMARY when set")
+	applyFixes := bf.fs.Bool("apply-fixes", false, "apply safe fixes to files in the working tree (mode fix only)")
 	help, err := bf.parse(args)
 	if help {
 		return 0
@@ -252,6 +255,10 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 	cfg, err := bf.resolveConfig()
 	if err != nil {
 		fmt.Fprintln(stderr, "config:", err)
+		return 2
+	}
+	if *applyFixes && cfg.Mode != model.ModeFix {
+		fmt.Fprintln(stderr, "--apply-fixes requires --mode fix (or mode: fix in config).")
 		return 2
 	}
 	opts, _, err := newScanOptions(cfg, bf)
@@ -270,7 +277,40 @@ func cmdScan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "write report:", err)
 		return 2
 	}
-	logScan(cfg, rep, stderr)
+	logger := logScan(cfg, rep, stderr)
+	if rep.Meta.Mode == model.ModeFix {
+		var fixChanges []fix.FileChange
+		var fixErr error
+		if *applyFixes {
+			fixChanges, fixErr = fix.ApplyToWorkingTree(bf.repo, rep.Findings)
+			for _, c := range fixChanges {
+				for _, e := range c.Applied {
+					logger.Log(audit.Entry{Action: "fix_apply", Mode: rep.Meta.Mode, RuleID: e.RuleID, File: c.Path, Line: e.Line, Fingerprint: e.Fingerprint, Detail: "applied to working tree"})
+				}
+			}
+			if len(fixChanges) > 0 {
+				logger.Log(audit.Entry{Action: "fix_batch", Mode: rep.Meta.Mode, Detail: fmt.Sprintf("applied files=%d fixes=%d", len(fixChanges), appliedCount(fixChanges))})
+			}
+		} else {
+			ref := ""
+			if strings.TrimSpace(opts.Base) != "" {
+				ref = opts.Head
+				if ref == "" {
+					ref = "HEAD"
+				}
+			}
+			fixChanges, fixErr = fix.Changes(bf.repo, ref, rep.Findings)
+		}
+		if fixErr != nil {
+			fmt.Fprintf(stderr, "Souq Guard: compute fixes: %v\n", fixErr)
+		}
+		if p := writePatchFile(cfg.Output, fixChanges, logger, stderr); p != "" {
+			paths["patch"] = p
+		}
+		if *applyFixes && len(fixChanges) > 0 && !bf.quiet {
+			fmt.Fprintf(stdout, "Applied %d safe fix(es) to %d file(s).\n", appliedCount(fixChanges), len(fixChanges))
+		}
+	}
 	if *annotations {
 		for _, a := range github.Annotations(rep.Findings, rep.Meta.Mode != model.ModeWarn) {
 			fmt.Fprintln(stdout, a)
@@ -308,6 +348,7 @@ func cmdPR(args []string, stdout, stderr io.Writer) int {
 	noCreateIssues := bf.fs.Bool("no-create-issues", false, "do not open issues even when config enables it")
 	noSummary := bf.fs.Bool("no-summary", false, "do not append the Markdown summary to the step summary")
 	dryRun := bf.fs.Bool("dry-run", false, "print planned annotations and comments without calling the GitHub API")
+	commitFixes := bf.fs.Bool("commit-fixes", false, "commit safe fixes to the pull request branch (mode fix only; needs contents write)")
 	help, err := bf.parse(args)
 	if help {
 		return 0
@@ -402,6 +443,27 @@ func cmdPR(args []string, stdout, stderr io.Writer) int {
 	}
 	logger := logScan(cfg, rep, stderr)
 	enforced := rep.Meta.Mode != model.ModeWarn
+
+	var fixChanges []fix.FileChange
+	if rep.Meta.Mode == model.ModeFix {
+		ref := headSHA
+		if ref == "" {
+			ref = "HEAD"
+		}
+		changes, fixErr := fix.Changes(bf.repo, ref, rep.Findings)
+		if fixErr != nil {
+			fmt.Fprintf(stderr, "Souq Guard: compute fixes: %v\n", fixErr)
+		}
+		if len(changes) == 0 && ref != "HEAD" {
+			// The head commit may be unavailable in a shallow clone; fall back
+			// to the checked out revision for the patch artefact.
+			changes, _ = fix.Changes(bf.repo, "HEAD", rep.Findings)
+		}
+		fixChanges = changes
+		if p := writePatchFile(cfg.Output, fixChanges, logger, stderr); p != "" {
+			paths["patch"] = p
+		}
+	}
 
 	if cfg.Annotations {
 		for _, a := range github.Annotations(rep.Findings, enforced) {
@@ -568,6 +630,65 @@ func cmdPR(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	// Optional bot commit with safe fixes.
+	if *commitFixes {
+		switch {
+		case rep.Meta.Mode != model.ModeFix:
+			fmt.Fprintln(stderr, "Souq Guard: --commit-fixes requires mode fix; skipping.")
+			logger.Log(audit.Entry{Action: "fix_skipped", Mode: rep.Meta.Mode, Detail: "commit-fixes requires mode fix"})
+		case len(fixChanges) == 0:
+			if !bf.quiet {
+				fmt.Fprintln(stdout, "Souq Guard: no safe fixes to commit.")
+			}
+		case *dryRun:
+			fmt.Fprintf(stdout, "--- planned autofix commit (%d file(s), %d fix(es)) ---\n", len(fixChanges), appliedCount(fixChanges))
+			for _, c := range fixChanges {
+				for _, e := range c.Applied {
+					fmt.Fprintf(stdout, "  %s:%d %s\n", c.Path, e.Line, e.RuleID)
+				}
+			}
+			logger.Log(audit.Entry{Action: "fix_planned", Mode: rep.Meta.Mode, Detail: fmt.Sprintf("files=%d fixes=%d", len(fixChanges), appliedCount(fixChanges))})
+		case apiReady:
+			branch := ""
+			headRepo := ""
+			if ev != nil {
+				branch = strings.TrimSpace(ev.PullRequest.Head.Ref)
+				headRepo = strings.TrimSpace(ev.PullRequest.Head.Repo.FullName)
+			}
+			switch {
+			case branch == "":
+				fmt.Fprintln(stderr, "Souq Guard: could not determine the pull request head branch; skipping autofix commit.")
+				logger.Log(audit.Entry{Action: "fix_skipped", Mode: rep.Meta.Mode, Detail: "missing head branch"})
+			case ev != nil && headRepo != "" && ev.Repository.FullName != "" && headRepo != ev.Repository.FullName:
+				fmt.Fprintln(stderr, "Souq Guard: autofix commits are skipped for forked pull requests.")
+				logger.Log(audit.Entry{Action: "fix_skipped", Mode: rep.Meta.Mode, Detail: "forked pull request"})
+			default:
+				commitChanges, err := fix.Changes(bf.repo, headSHA, rep.Findings)
+				if err != nil {
+					fmt.Fprintf(stderr, "Souq Guard: compute fixes for commit: %v\n", err)
+					logger.Log(audit.Entry{Action: "fix_error", Mode: rep.Meta.Mode, Detail: "compute fixes failed"})
+				} else if len(commitChanges) == 0 {
+					fmt.Fprintln(stderr, "Souq Guard: pull request head content is unavailable locally; fetch full history (fetch-depth: 0) to commit fixes. Skipping.")
+					logger.Log(audit.Entry{Action: "fix_skipped", Mode: rep.Meta.Mode, Detail: "head content unavailable"})
+				} else if newSHA, err := pushFixCommit(ctx, client, owner, repoSlug, branch, headSHA, commitChanges, rep.Meta.RunID); err != nil {
+					fmt.Fprintf(stderr, "Souq Guard: could not commit fixes: %v\n", err)
+					logger.Log(audit.Entry{Action: "fix_error", Mode: rep.Meta.Mode, Detail: err.Error()})
+				} else {
+					fmt.Fprintf(stdout, "Souq Guard: pushed autofix commit %s to %s\n", newSHA, branch)
+					for _, c := range commitChanges {
+						for _, e := range c.Applied {
+							logger.Log(audit.Entry{Action: "fix_commit", Mode: rep.Meta.Mode, RuleID: e.RuleID, File: c.Path, Line: e.Line, Fingerprint: e.Fingerprint, Detail: "committed in " + newSHA})
+						}
+					}
+					logger.Log(audit.Entry{Action: "fix_batch", Mode: rep.Meta.Mode, Detail: fmt.Sprintf("commit=%s branch=%s files=%d fixes=%d", newSHA, branch, len(commitChanges), appliedCount(commitChanges))})
+				}
+			}
+		default:
+			fmt.Fprintln(stderr, "Souq Guard: skipping autofix commit (need --pr, a repository slug and a token)")
+			logger.Log(audit.Entry{Action: "fix_skipped", Mode: rep.Meta.Mode, Detail: "missing PR number, repository or token"})
+		}
+	}
+
 	if !bf.quiet {
 		fmt.Fprintf(stdout, "Souq Guard %s — PR security gate\n", scan.ToolVersion)
 		fmt.Fprintf(stdout, "Diff: %s...%s (%d changed files, %d scanned)\n", rep.Meta.Base, rep.Meta.Head, rep.Meta.ChangedFiles, rep.Meta.ScannedFiles)
@@ -654,6 +775,84 @@ func containsSubstring(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+func appliedCount(changes []fix.FileChange) int {
+	n := 0
+	for _, c := range changes {
+		n += len(c.Applied)
+	}
+	return n
+}
+
+func writePatchFile(outDir string, changes []fix.FileChange, logger *audit.Logger, stderr io.Writer) string {
+	if len(changes) == 0 {
+		return ""
+	}
+	patch := fix.Patch(changes)
+	if len(patch) == 0 {
+		return ""
+	}
+	p := filepath.Join(outDir, "fixes.patch")
+	if err := os.WriteFile(p, patch, 0o644); err != nil {
+		fmt.Fprintf(stderr, "Souq Guard: write fixes.patch: %v\n", err)
+		return ""
+	}
+	logger.Log(audit.Entry{Action: "patch", Detail: fmt.Sprintf("files=%d fixes=%d", len(changes), appliedCount(changes))})
+	return p
+}
+
+func pushFixCommit(ctx context.Context, client *github.Client, owner, repo, branch, parentSHA string, changes []fix.FileChange, runID string) (string, error) {
+	commit, err := client.GetCommit(ctx, owner, repo, parentSHA)
+	if err != nil {
+		return "", err
+	}
+	entries := make([]github.TreeEntry, 0, len(changes))
+	rules := []string{}
+	for _, c := range changes {
+		blobSHA, err := client.CreateBlob(ctx, owner, repo, []byte(c.NewContent))
+		if err != nil {
+			return "", err
+		}
+		entries = append(entries, github.TreeEntry{Path: c.Path, Mode: "100644", Type: "blob", SHA: blobSHA})
+		for _, e := range c.Applied {
+			rules = append(rules, e.RuleID)
+		}
+	}
+	rules = uniqueSorted(rules)
+	treeSHA, err := client.CreateTree(ctx, owner, repo, commit.Tree.SHA, entries)
+	if err != nil {
+		return "", err
+	}
+	msg := "chore(security): apply Souq Guard safe fixes\n\nRules: " + strings.Join(rules, ", ")
+	if strings.TrimSpace(runID) != "" {
+		msg += "\nRun: " + runID
+	}
+	newSHA, err := client.CreateCommit(ctx, owner, repo, msg, treeSHA, []string{parentSHA})
+	if err != nil {
+		return "", err
+	}
+	if err := client.UpdateRef(ctx, owner, repo, branch, newSHA); err != nil {
+		return "", err
+	}
+	return newSHA, nil
+}
+
+func uniqueSorted(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	sort.Strings(in)
+	out := in[:0]
+	var last string
+	for _, v := range in {
+		if v == "" || v == last {
+			continue
+		}
+		out = append(out, v)
+		last = v
+	}
+	return out
 }
 
 func logScan(cfg config.Config, rep *model.Report, stderr io.Writer) *audit.Logger {

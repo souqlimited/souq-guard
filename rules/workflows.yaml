@@ -82,6 +82,9 @@ rules:
     references:
       - "GitHub Actions security hardening"
     tags: ["workflow", "github-actions", "permissions"]
+    fix:
+      pattern: '(?i)^(\s*permissions\s*:\s*)["'']?write-all["'']?\s*$'
+      replacement: '${1}read-all'
     detection:
       type: "regex"
       pattern: '(?mi)^\s*permissions\s*:\s*["'']?write-all["'']?\s*$'
@@ -120,3 +123,51 @@ rules:
       type: "regex"
       pattern: '(?mi)^\s*secrets\s*:\s*["'']?inherit["'']?\s*$'
       paths: [".github/workflows/*.yml", ".github/workflows/*.yaml"]
+  - id: GH-WF-OIDC-PR-TARGET
+    title: "OIDC token granted in pull_request_target workflow"
+    category: "Workflows"
+    severity: "critical"
+    confidence: "high"
+    description: "A workflow triggered by pull_request_target grants id-token: write, so a privileged pull request run can request cloud credentials."
+    why_it_matters: "An attacker who controls a pull request can combine the write token with an OIDC token to assume the cloud role and reach production resources."
+    remediation: "Remove id-token: write from pull_request_target workflows. Run untrusted code under pull_request and issue short-lived credentials only to trusted jobs."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "GitHub Actions OIDC hardening"
+    tags: ["workflow", "github-actions", "oidc", "cloud"]
+    detection:
+      type: "workflow_analyzer"
+      file_kind: "workflow"
+  - id: GH-WF-OIDC-WORKFLOW-SCOPE
+    title: "OIDC token granted at workflow scope"
+    category: "Workflows"
+    severity: "medium"
+    confidence: "medium"
+    description: "A workflow sets id-token: write in top-level permissions, granting OIDC token access to every job."
+    why_it_matters: "Every job, including third-party Actions and jobs that process untrusted input, can request a cloud token."
+    remediation: "Remove id-token: write from top-level permissions and grant it only in the job that needs cloud federation."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "GitHub Actions OIDC hardening"
+    tags: ["workflow", "github-actions", "oidc", "permissions"]
+    detection:
+      type: "workflow_analyzer"
+      file_kind: "workflow"
+  - id: GH-WF-MISSING-ENVIRONMENT
+    title: "Cloud authentication job has no environment approval"
+    category: "Workflows"
+    severity: "medium"
+    confidence: "medium"
+    description: "A job that authenticates to AWS, Azure or Google Cloud has no environment, so it runs without protection rules, required reviewers or deployment branch limits."
+    why_it_matters: "Without an environment gate, any pushed commit or workflow dispatch can deploy with production cloud credentials."
+    remediation: "Add environment: with required reviewers or a deployment branch policy to the job, and scope the cloud role trust policy to that environment."
+    effort: "low"
+    owner: "Security"
+    references:
+      - "GitHub Actions security hardening"
+    tags: ["workflow", "github-actions", "approvals", "cloud"]
+    detection:
+      type: "workflow_analyzer"
+      file_kind: "workflow"
